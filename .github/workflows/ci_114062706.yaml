@@ -1,0 +1,126 @@
+name: CI - 114062706
+
+# -----------------------------------------------------------------------------
+# Triggers (要求 1：push 時自動執行)
+# -----------------------------------------------------------------------------
+# 任意 branch 的 push 與 pull_request 都會觸發，並支援手動 dispatch。
+on:
+  push:
+    branches:
+      - '**'
+  pull_request:
+  workflow_dispatch:
+
+# -----------------------------------------------------------------------------
+# Permissions
+# -----------------------------------------------------------------------------
+# 預設只給 read。test-reporter 需要 `checks: write` 才能建立 Check Run，
+# 把測試結果以可讀的形式呈現在 Actions / PR 介面。
+permissions:
+  contents: read
+  checks: write
+  pull-requests: write
+
+# -----------------------------------------------------------------------------
+# Concurrency
+# -----------------------------------------------------------------------------
+# 同一 branch 連續多次 push 時，只跑最後一次，節省 CI 資源。
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Typecheck • Prettier • Test
+    runs-on: ubuntu-latest
+
+    steps:
+      # ----- Setup -----
+      - name: Checkout source
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies (npm ci)
+        run: npm ci
+
+      # -----------------------------------------------------------------------
+      # 三項檢查（要求 2、3）
+      # -----------------------------------------------------------------------
+      # 每一個 step 都有 id，方便後面 summary 引用其 outcome。
+      # 使用 `if: ${{ !cancelled() }}` 讓所有檢查都會跑完，
+      # 即使前面失敗了，仍然可以看到全部三個檢查的結果。
+      # 任一 step 失敗 → job 自動失敗 → pipeline 顯示紅色 (要求 3)。
+
+      - name: 🔎 TypeScript typecheck (tsc --noEmit)
+        id: typecheck
+        run: npm run typecheck
+
+      - name: 🎨 Prettier format check
+        id: prettier
+        if: ${{ !cancelled() }}
+        run: npm run format:check
+
+      - name: 🧪 Run unit tests (vitest) with JUnit reporter
+        id: test
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p reports
+          npm test -- \
+            --reporter=default \
+            --reporter=junit \
+            --outputFile.junit=reports/vitest-junit.xml
+
+      # -----------------------------------------------------------------------
+      # 測試結果呈現（要求 4）
+      # -----------------------------------------------------------------------
+      # (a) dorny/test-reporter：解析 JUnit XML，在 Actions / PR 頁面
+      #     建立一個獨立的 Check Run "Vitest results"，可逐個 test case 檢視。
+      - name: 📋 Publish test report (dorny/test-reporter)
+        if: ${{ !cancelled() }}
+        uses: dorny/test-reporter@v2
+        with:
+          name: Vitest results
+          path: reports/vitest-junit.xml
+          reporter: jest-junit
+          fail-on-error: false
+
+      # (b) GitHub Step Summary：在 workflow run 頁面最上方
+      #     生成一個 Markdown 摘要表格，一目了然看出哪一項通過 / 失敗。
+      - name: 📝 Write run summary to $GITHUB_STEP_SUMMARY
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "## ✅ CI Run Summary"
+            echo ""
+            echo "| Check | Outcome |"
+            echo "|-------|---------|"
+            echo "| TypeScript typecheck | \`${{ steps.typecheck.outcome }}\` |"
+            echo "| Prettier format check | \`${{ steps.prettier.outcome }}\` |"
+            echo "| Vitest unit tests     | \`${{ steps.test.outcome }}\` |"
+            echo ""
+            if [[ -f reports/vitest-junit.xml ]]; then
+              echo "### 📄 Vitest JUnit XML (raw)"
+              echo ""
+              echo '<details><summary>Click to expand the JUnit report</summary>'
+              echo ''
+              echo '```xml'
+              cat reports/vitest-junit.xml
+              echo '```'
+              echo ''
+              echo '</details>'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # (c) 上傳 artifact，讓開發者可以下載完整 JUnit 報告。
+      - name: ⬆️  Upload test report artifact
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: vitest-test-report
+          path: reports/
+          if-no-files-found: warn

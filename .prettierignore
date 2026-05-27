@@ -1,2 +1,6 @@
 dist/
 node_modules/
+reports/
+# Lab template files (not part of student's work) — keep upstream formatting
+snippets/
+docker-compose.yml
